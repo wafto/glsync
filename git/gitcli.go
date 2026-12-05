@@ -56,15 +56,15 @@ func (g gitcli) Commit(folderName, fileName, code, commitMessage string, timesta
 		return fmt.Errorf(`encountered an error while executing the command 'git add .' in folder %s.
 			The error: %s with command output: %s`, g.repoFolderName, err, string(out))
 	}
-	os.Setenv(commitDateEnvVar, g.toGitDate(timestamp))
-	defer os.Unsetenv(commitDateEnvVar)
-	out, err = exec.Command("git", "commit", fmt.Sprintf("--date='%v'", g.toGitDate(timestamp)), fmt.Sprintf("-m %s", commitMessage)).CombinedOutput()
+	gitDate := g.toGitDate(timestamp)
+	cmd := exec.Command("git", "commit", "--date", gitDate, "-m", commitMessage)
+	cmd.Env = append(os.Environ(), commitDateEnvVar+"="+gitDate)
+	out, err = cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf(`encountered an error while executing the command 'git commit %s %s' in folder %s.
-			The error: %s 
+		return fmt.Errorf(`encountered an error while executing the command 'git commit --date %s -m %q' in folder %s.
+			The error: %s
 			with command output: %s`,
-			fmt.Sprintf("--date='%v'", g.toGitDate(timestamp)), fmt.Sprintf("-m %s", commitMessage),
-			g.repoFolderName, err, string(out))
+			gitDate, commitMessage, g.repoFolderName, err, string(out))
 	}
 	return nil
 }

@@ -141,6 +141,6 @@ func getCommitTimeAndMessage(t *testing.T) (time.Time, string) {
 	logOutput = logOutput[1 : len(logOutput)-1]
 	commitMessageAndDate := strings.Split(string(logOutput), "|")
 	actualTimestamp, _ := time.Parse("2006-01-02 15:04:05 -0700", strings.TrimSpace(commitMessageAndDate[0]))
-	actualCommitMessage := strings.TrimSpace(commitMessageAndDate[1])
+	actualCommitMessage := commitMessageAndDate[1] // not trimmed: a leading space would mean -m was passed with its value glued on
 	return actualTimestamp, actualCommitMessage
 }
