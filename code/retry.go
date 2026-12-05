@@ -52,9 +52,14 @@ func failure(kind failureKind, format string, args ...any) error {
 	return &requestError{kind: kind, err: fmt.Errorf(format, args...)}
 }
 
-func isAuthFailure(err error) bool {
-	var reqErr *requestError
-	return errors.As(err, &reqErr) && reqErr.kind == failAuth
+// ErrAccessDenied is wrapped by errors returned when LeetCode or Cloudflare
+// rejects the credentials.
+var ErrAccessDenied = errors.New("access denied")
+
+// IsAccessDenied reports whether err means LeetCode rejected the credentials.
+// Every other request would fail the same way, so callers should stop.
+func IsAccessDenied(err error) bool {
+	return errors.Is(err, ErrAccessDenied)
 }
 
 type retryPolicy struct {

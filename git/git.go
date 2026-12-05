@@ -7,4 +7,6 @@ import "time"
 type GitClient interface {
 	Commit(folderName, fileName, code, commitMessage string, timestamp time.Time) error
 	Push() error
+	// Cleanup removes the local clone. Call it once, after the last Push.
+	Cleanup() error
 }

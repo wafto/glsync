@@ -94,14 +94,14 @@ You can find the demo video in this repo at `docs/glsync-full-demo.mp4`
 
 It does the following:
 
-1. Fetch from LeetCode your submissions using their GraphQL endpoint using the following queries:
-   1. `userProgressQuestionList` to get the questions you answered with the timestamp.
-   2. `submissionList` to get the submission ID and code language.
-   3. `submissionDetails` to get the last submission code.
-
-2. Clone the target code's Git repo.
-3. For each LeetCode submission, commit using its timestamp.
-4. Push the commits to Git and delete the local cloned repo.
+1. Clone the target code's Git repo.
+2. Fetch from LeetCode your submissions using their GraphQL endpoint using the following queries:
+   1. `userProgressQuestionList` to get the questions you solved.
+   2. `submissionList` to get the latest accepted submission's ID, language and timestamp.
+3. Sort the submissions oldest first, so the commits are in chronological order.
+4. For each submission, fetch its code with `submissionDetails` and commit it using the submission's timestamp,
+   pushing every 50 commits.
+5. Push the remaining commits and delete the local cloned repo.
 
 ### High-Level Diagram
 
@@ -205,9 +205,8 @@ under this limit without wasting extra time.
 | 300 | ~50 minutes |
 | 560 | ~95 minutes |
 
-The tool prints progress for each question. Do not close the terminal while it
-is running — it pushes to GitHub only **after all submissions are fetched and
-committed locally**. Killing it mid-run leaves your GitHub repo unchanged.
+The tool prints progress for each question. It pushes to GitHub every 50
+commits, so if you stop it mid-run, everything up to the last push is kept.
 
 ### Troubleshooting
 

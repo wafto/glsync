@@ -48,103 +48,103 @@ func TestMain(m *testing.M) {
 	m.Run()
 }
 
-func TestFetchSubmissions(t *testing.T) {
-	// Given
-	currentHandler = func(w http.ResponseWriter, reqBody string) {
-		if strings.Contains(reqBody, "userProgressQuestionList") {
-			userProgressQuestionListCalled = true
-			_, err := w.Write(userProgressQuestionListResponse)
-			if err != nil {
-				t.Fatal("Couldn't write userProgressQuestionListResponse to response correctly")
-			}
-		}
-		if strings.Contains(reqBody, "submissionList") {
-			submissionListCalled = true
-			_, err := w.Write(questionSubmissionListResponse)
-			if err != nil {
-				t.Fatal("Couldn't write questionSubmissionListResponse to response correctly")
-			}
-		}
-		if strings.Contains(reqBody, "submissionDetails") {
-			submissionDetailsCalled = true
-			_, err := w.Write(submissionDetailsResponse)
-			if err != nil {
-				t.Fatal("Couldn't write submissionDetailsResponse to response correctly")
-			}
-		}
+// serveFixtures answers each GraphQL query with its recorded LeetCode response.
+func serveFixtures(w http.ResponseWriter, reqBody string) {
+	switch {
+	case strings.Contains(reqBody, "userProgressQuestionList"):
+		userProgressQuestionListCalled = true
+		w.Write(userProgressQuestionListResponse)
+	case strings.Contains(reqBody, "submissionList"):
+		submissionListCalled = true
+		w.Write(questionSubmissionListResponse)
+	case strings.Contains(reqBody, "submissionDetails"):
+		submissionDetailsCalled = true
+		w.Write(submissionDetailsResponse)
 	}
+}
+
+func TestFetchQuestionsSubmissionAndCode(t *testing.T) {
+	// Given
+	currentHandler = serveFixtures
 
 	// When
-	res, _ := lc.FetchSubmissions()
-	submission := res[0]
+	questions, err := lc.FetchQuestions()
+	assert.NoError(t, err)
+	submission, err := lc.FetchLatestAcceptedSubmission(questions[0])
+	assert.NoError(t, err)
+	src, err := lc.FetchSubmissionCode(submission)
+	assert.NoError(t, err)
 
 	// Then
-	assert.Equal(t, submission.Id, "128")
-	assert.Equal(t, submission.Lang, "golang")
-	assert.Equal(t, submission.Title, "Longest Consecutive Sequence")
+	assert.Equal(t, Question{
+		Id:              "128",
+		Title:           "Longest Consecutive Sequence",
+		TitleSlug:       "longest-consecutive-sequence",
+		LastSubmittedAt: time.Date(2024, 12, 28, 17, 25, 31, 0, time.UTC),
+	}, withUTC(questions[0]))
+	assert.Equal(t, "128", submission.Id)
+	assert.Equal(t, "1490835403", submission.SubmissionId)
+	assert.Equal(t, "golang", submission.Lang)
+	assert.Equal(t, "Longest Consecutive Sequence", submission.Title)
+	assert.Equal(t, time.Date(2024, 12, 28, 17, 25, 31, 0, time.UTC), submission.SubmittedAt)
+	assert.NotEmpty(t, src)
 	assert.True(t, userProgressQuestionListCalled)
 	assert.True(t, submissionListCalled)
 	assert.True(t, submissionDetailsCalled)
 }
 
-func TestFetchSubmissionsShouldReturnErrorWhenFetchQuestionsFails(t *testing.T) {
+func withUTC(q Question) Question {
+	q.LastSubmittedAt = q.LastSubmittedAt.UTC()
+	return q
+}
+
+func TestFetchQuestionsShouldReturnErrorWhenRequestFails(t *testing.T) {
 	// Given
 	currentHandler = func(w http.ResponseWriter, reqBody string) {
-		if strings.Contains(reqBody, "userProgressQuestionList") {
-			panic("panicing so the method fetchSubmissionCode fails")
-		}
+		panic("panicking so the request fails")
 	}
 
 	// When
-	_, err := lc.FetchSubmissions()
+	_, err := lc.FetchQuestions()
 
 	// Then
 	assert.Error(t, err)
 }
 
-func TestFetchSubmissionsShouldReturnErrorWhenFetchSubmissionOverviewFails(t *testing.T) {
+func TestFetchLatestAcceptedSubmissionShouldReturnErrorWhenRequestFails(t *testing.T) {
 	// Given
 	currentHandler = func(w http.ResponseWriter, reqBody string) {
-		if strings.Contains(reqBody, "userProgressQuestionList") {
-			_, err := w.Write(userProgressQuestionListResponse)
-			if err != nil {
-				t.Error(err)
-			}
-		}
-		if strings.Contains(reqBody, "submissionList") {
-			panic("panicing so the method fetchSubmissionCode fails")
-		}
+		panic("panicking so the request fails")
 	}
 
 	// When
-	_, err := lc.FetchSubmissions()
+	_, err := lc.FetchLatestAcceptedSubmission(Question{TitleSlug: "two-sum"})
 
 	// Then
 	assert.Error(t, err)
 }
 
-func TestFetchSubmissionsShouldReturnErrorWhenFetchSubmissionCodeFails(t *testing.T) {
+func TestFetchLatestAcceptedSubmissionShouldReturnErrorWhenThereAreNone(t *testing.T) {
 	// Given
 	currentHandler = func(w http.ResponseWriter, reqBody string) {
-		if strings.Contains(reqBody, "userProgressQuestionList") {
-			_, err := w.Write(userProgressQuestionListResponse)
-			if err != nil {
-				t.Error(err)
-			}
-		}
-		if strings.Contains(reqBody, "submissionList") {
-			_, err := w.Write(questionSubmissionListResponse)
-			if err != nil {
-				t.Error(err)
-			}
-		}
-		if strings.Contains(reqBody, "submissionDetails") {
-			panic("panicing so the method fetchSubmissionCode fails")
-		}
+		w.Write([]byte(`{"data":{"questionSubmissionList":{"submissions":[]}}}`))
 	}
 
 	// When
-	_, err := lc.FetchSubmissions()
+	_, err := lc.FetchLatestAcceptedSubmission(Question{TitleSlug: "two-sum"})
+
+	// Then
+	assert.Error(t, err)
+}
+
+func TestFetchSubmissionCodeShouldReturnErrorWhenRequestFails(t *testing.T) {
+	// Given
+	currentHandler = func(w http.ResponseWriter, reqBody string) {
+		panic("panicking so the request fails")
+	}
+
+	// When
+	_, err := lc.FetchSubmissionCode(Submission{SubmissionId: "123"})
 
 	// Then
 	assert.Error(t, err)
@@ -229,28 +229,22 @@ func TestFetchSubmissionsShouldRetryAndFailWithEmptyCode(t *testing.T) {
 	assert.Equal(t, lc.retry.maxAttempts, attemptCount)
 }
 
-func TestFetchSubmissionsShouldUseAcceptedSubmissionTimestamp(t *testing.T) {
+func TestFetchLatestAcceptedSubmissionShouldUseAcceptedSubmissionTimestamp(t *testing.T) {
 	// Given the question was last attempted later than the accepted submission was made
 	acceptedAt := time.Date(2023, 1, 2, 3, 4, 5, 0, time.UTC)
+	lastAttempt := time.Date(2024, 12, 28, 17, 25, 31, 0, time.UTC)
 	listResponse := strings.Replace(string(questionSubmissionListResponse),
 		`"timestamp": "1735406731"`, fmt.Sprintf(`"timestamp": "%d"`, acceptedAt.Unix()), 1)
 	currentHandler = func(w http.ResponseWriter, reqBody string) {
-		switch {
-		case strings.Contains(reqBody, "userProgressQuestionList"):
-			w.Write(userProgressQuestionListResponse)
-		case strings.Contains(reqBody, "submissionList"):
-			w.Write([]byte(listResponse))
-		case strings.Contains(reqBody, "submissionDetails"):
-			w.Write(submissionDetailsResponse)
-		}
+		w.Write([]byte(listResponse))
 	}
 
 	// When
-	res, err := lc.FetchSubmissions()
+	s, err := lc.FetchLatestAcceptedSubmission(Question{TitleSlug: "x", LastSubmittedAt: lastAttempt})
 
-	// Then the commit date is the accepted submission's time, not lastSubmittedAt
+	// Then the date is the accepted submission's time, not lastSubmittedAt
 	assert.NoError(t, err)
-	assert.Equal(t, acceptedAt, res[0].LastSubmittedAt)
+	assert.Equal(t, acceptedAt, s.SubmittedAt)
 }
 
 func TestSubmittedAtFallsBackWhenTimestampMissing(t *testing.T) {
@@ -323,33 +317,12 @@ func TestRetryStopsImmediatelyOnAccessDenied(t *testing.T) {
 		w.Write([]byte("<html>Just a moment...</html>"))
 	}
 
-	_, err := lc.FetchSubmissions()
+	_, err := lc.FetchQuestions()
 
 	assert.Error(t, err)
-	assert.True(t, isAuthFailure(err))
+	assert.True(t, IsAccessDenied(err))
 	assert.Equal(t, 1, attempts)
 	assert.Empty(t, sleeps)
-}
-
-func TestFetchSubmissionsAbortsOnAccessDeniedMidRun(t *testing.T) {
-	sleeps = nil
-	detailCalls := 0
-	currentHandler = func(w http.ResponseWriter, reqBody string) {
-		switch {
-		case strings.Contains(reqBody, "userProgressQuestionList"):
-			w.Write(userProgressQuestionListResponse)
-		case strings.Contains(reqBody, "submissionList"):
-			w.Write(questionSubmissionListResponse)
-		case strings.Contains(reqBody, "submissionDetails"):
-			detailCalls++
-			w.WriteHeader(http.StatusForbidden)
-		}
-	}
-
-	_, err := lc.FetchSubmissions()
-
-	assert.True(t, isAuthFailure(err))
-	assert.Equal(t, 1, detailCalls)
 }
 
 func TestRetryWaitsAfterTimeout(t *testing.T) {

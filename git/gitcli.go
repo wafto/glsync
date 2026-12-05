@@ -70,13 +70,19 @@ func (g gitcli) Commit(folderName, fileName, code, commitMessage string, timesta
 }
 
 func (g gitcli) Push() error {
-	err := exec.Command("git", "push").Run()
+	out, err := exec.Command("git", "push").CombinedOutput()
 	if err != nil {
-		return errors.New("encountered an error while doing the command 'git push' in the repo folder: " + g.repoFolderName)
+		return fmt.Errorf("encountered an error while doing the command 'git push' in the repo folder %s: %w\n%s",
+			g.repoFolderName, err, out)
 	}
-	err = os.Chdir("..")
+	return nil
+}
+
+// Cleanup leaves the cloned repo folder and deletes it.
+func (g gitcli) Cleanup() error {
+	err := os.Chdir("..")
 	if err != nil {
-		return errors.New("couldn't go back to the enclosing folder 'ch ..', could be a permissions issue")
+		return errors.New("couldn't go back to the enclosing folder 'cd ..', could be a permissions issue")
 	}
 	err = os.RemoveAll(g.repoFolderName)
 	if err != nil {

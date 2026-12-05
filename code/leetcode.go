@@ -4,10 +4,8 @@ import (
 	"bytes"
 	_ "embed"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -70,66 +68,45 @@ func (lc leetcode) isCN() bool {
 	return lc.cookieDomain == ".leetcode.cn"
 }
 
-// Fetches submissions from LeetCode
+// FetchQuestions returns every question the user has solved.
 //
-// Requires cfg.LcCookie to be set correctly or will fail due to access errors
-// Returns an array of [Submission] struct
-func (lc leetcode) FetchSubmissions() ([]Submission, error) {
-	log.Println("\n==============\nFetching submissions next")
-	questions, err := lc.fetchQuestions()
+// Requires cfg.LcCookie to be set correctly or will fail due to access errors.
+func (lc leetcode) FetchQuestions() ([]Question, error) {
+	lcQuestions, err := lc.fetchQuestions()
 	if err != nil {
-		log.Printf("Error fetching questions: %v\n", err)
 		return nil, fmt.Errorf("failed to fetch questions from LeetCode: %w", err)
 	}
-
-	log.Printf("User has %v questions accepted on LeetCode, fetching code for each next\n", len(questions))
-	submissions := make([]Submission, 0, len(questions))
-
-	for _, question := range questions {
-		log.Printf("\tFetching latest submission for question: %v %v\n", question.FrontendId, question.Title)
-		submission, err := lc.fetchQuestionSubmission(question)
-		if isAuthFailure(err) {
-			return nil, err // every remaining request would be rejected the same way
-		}
-		if err != nil {
-			log.Printf("Warning: Failed to fetch submission for question %s: %v\n", question.Title, err)
-			continue // Skip this submission but continue with others
-		}
-		submissions = append(submissions, submission)
+	questions := make([]Question, len(lcQuestions))
+	for i, q := range lcQuestions {
+		questions[i] = Question{q.FrontendId, q.Title, q.TitleSlug, q.LastSubmittedAt}
 	}
-
-	if len(submissions) == 0 {
-		return nil, errors.New("failed to fetch any submissions successfully")
-	}
-
-	log.Printf("Fetched %d/%d submissions successfully\n==============\n", len(submissions), len(questions))
-	return submissions, nil
+	return questions, nil
 }
 
-func (lc leetcode) fetchQuestionSubmission(question lcQuestion) (Submission, error) {
-	lcSubmission, err := lc.fetchSubmissionOverview(question.TitleSlug)
+// FetchLatestAcceptedSubmission returns the question's latest accepted
+// submission, without its code.
+func (lc leetcode) FetchLatestAcceptedSubmission(q Question) (Submission, error) {
+	overview, err := lc.fetchSubmissionOverview(q.TitleSlug)
 	if err != nil {
-		return Submission{}, fmt.Errorf("submission overview error: %w", err)
+		return Submission{}, err
 	}
+	return Submission{
+		Id:           q.Id,
+		Title:        q.Title,
+		TitleSlug:    q.TitleSlug,
+		SubmissionId: overview.Id,
+		SubmittedAt:  overview.submittedAt(q.LastSubmittedAt),
+		Lang:         overview.Lang,
+	}, nil
+}
 
+// FetchSubmissionCode returns the code of s.
+func (lc leetcode) FetchSubmissionCode(s Submission) (string, error) {
 	// Throttle requests on CN to avoid triggering the rate limiter.
 	if lc.isCN() {
 		lc.sleep(cnRequestDelay)
 	}
-
-	code, err := lc.fetchSubmissionCode(lcSubmission.Id)
-	if err != nil {
-		return Submission{}, fmt.Errorf("submission code error: %w", err)
-	}
-
-	return Submission{
-		question.FrontendId,
-		question.Title,
-		question.TitleSlug,
-		lcSubmission.submittedAt(question.LastSubmittedAt),
-		lcSubmission.Lang,
-		code,
-	}, nil
+	return lc.fetchSubmissionCode(s.SubmissionId)
 }
 
 // Fetches question to extract required info for Submission struct
@@ -245,8 +222,8 @@ func (lc leetcode) queryLeetcode(query string) ([]byte, error) {
 			err:        fmt.Errorf("rate limited by LeetCode (HTTP %d)", res.StatusCode),
 		}
 	case res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden:
-		return nil, failure(failAuth, "access denied (HTTP %d) by %s, your cookies are probably expired or invalid"+
-			" (on leetcode.cn, copy a fresh cf_clearance): %s", res.StatusCode, lc.graphqlUrl, preview(bodyBytes))
+		return nil, failure(failAuth, "%w (HTTP %d) by %s, your cookies are probably expired or invalid"+
+			" (on leetcode.cn, copy a fresh cf_clearance): %s", ErrAccessDenied, res.StatusCode, lc.graphqlUrl, preview(bodyBytes))
 	case res.StatusCode >= 500:
 		return nil, failure(failTransient, "server error (HTTP %d) from %s: %s", res.StatusCode, lc.graphqlUrl, preview(bodyBytes))
 	case res.StatusCode >= 300:
