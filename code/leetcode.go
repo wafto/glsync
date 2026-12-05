@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -119,7 +120,7 @@ func (lc leetcode) fetchQuestionSubmission(question lcQuestion) (Submission, err
 		question.FrontendId,
 		question.Title,
 		question.TitleSlug,
-		question.LastSubmittedAt,
+		lcSubmission.submittedAt(question.LastSubmittedAt),
 		lcSubmission.Lang,
 		code,
 	}, nil
@@ -403,8 +404,20 @@ type lcSubmissionList struct {
 }
 
 type lcSumbissionOverview struct {
-	Id   string `json:"id"`
-	Lang string `json:"lang"`
+	Id        string `json:"id"`
+	Lang      string `json:"lang"`
+	Timestamp string `json:"timestamp"` // unix seconds as a string; not requested by the leetcode.cn query
+}
+
+// submittedAt returns when this submission was made. The question's
+// lastSubmittedAt is the time of the user's latest attempt of any status, so it
+// is only used as a fallback when the submission has no timestamp (leetcode.cn).
+func (s lcSumbissionOverview) submittedAt(fallback time.Time) time.Time {
+	secs, err := strconv.ParseInt(s.Timestamp, 10, 64)
+	if err != nil || secs <= 0 {
+		return fallback
+	}
+	return time.Unix(secs, 0).UTC()
 }
 
 type lcSubmissionDetailsData struct {

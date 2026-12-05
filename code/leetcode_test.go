@@ -3,11 +3,13 @@ package code
 import (
 	_ "embed"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ahmed-e-abdulaziz/glsync/config"
 	"github.com/stretchr/testify/assert"
@@ -223,4 +225,34 @@ func TestFetchSubmissionsShouldRetryAndFailWithEmptyCode(t *testing.T) {
 	assert.Error(t, err)
 	assert.Empty(t, code)
 	assert.Equal(t, maxRetry+1, attemptCount)
+}
+
+func TestFetchSubmissionsShouldUseAcceptedSubmissionTimestamp(t *testing.T) {
+	// Given the question was last attempted later than the accepted submission was made
+	acceptedAt := time.Date(2023, 1, 2, 3, 4, 5, 0, time.UTC)
+	listResponse := strings.Replace(string(questionSubmissionListResponse),
+		`"timestamp": "1735406731"`, fmt.Sprintf(`"timestamp": "%d"`, acceptedAt.Unix()), 1)
+	currentHandler = func(w http.ResponseWriter, reqBody string) {
+		switch {
+		case strings.Contains(reqBody, "userProgressQuestionList"):
+			w.Write(userProgressQuestionListResponse)
+		case strings.Contains(reqBody, "submissionList"):
+			w.Write([]byte(listResponse))
+		case strings.Contains(reqBody, "submissionDetails"):
+			w.Write(submissionDetailsResponse)
+		}
+	}
+
+	// When
+	res, err := lc.FetchSubmissions()
+
+	// Then the commit date is the accepted submission's time, not lastSubmittedAt
+	assert.NoError(t, err)
+	assert.Equal(t, acceptedAt, res[0].LastSubmittedAt)
+}
+
+func TestSubmittedAtFallsBackWhenTimestampMissing(t *testing.T) {
+	fallback := time.Date(2024, 12, 28, 17, 25, 31, 0, time.UTC)
+	assert.Equal(t, fallback, lcSumbissionOverview{}.submittedAt(fallback))
+	assert.Equal(t, fallback, lcSumbissionOverview{Timestamp: "garbage"}.submittedAt(fallback))
 }
