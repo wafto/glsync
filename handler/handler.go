@@ -53,15 +53,16 @@ func (h Handler) Execute() {
 //
 // It will follow the format <id><titleSlug>.<langExtension>
 //
-// It figures out the lang extension using its internal langFileExtension map
-// if there any code client support a new language then add it here to avoid future errors
-// currently this map was only formed using LeetCode's lang name
+// It figures out the lang extension using its internal langFileExtension map,
+// falling back to "txt" for languages it doesn't know. The map is keyed by
+// LeetCode's lang names; add new languages here.
 func (Handler) buildFileName(id, titleSlug, lang string) string {
 	langFileExtension := map[string]string{
 		"cpp":        "cpp",
 		"java":       "java",
 		"python":     "py",
 		"python3":    "py",
+		"pythondata": "py", // Pandas problems
 		"mysql":      "sql",
 		"mssql":      "sql",
 		"oraclesql":  "sql",
@@ -83,5 +84,10 @@ func (Handler) buildFileName(id, titleSlug, lang string) string {
 		"elixir":     "ex",
 		"postgresql": "sql",
 	}
-	return fmt.Sprintf("%s%s.%s", id, titleSlug, langFileExtension[lang])
+	ext, ok := langFileExtension[lang]
+	if !ok {
+		log.Printf("\tUnknown language %q for question %v, saving it with a .txt extension\n", lang, id)
+		ext = "txt"
+	}
+	return fmt.Sprintf("%s%s.%s", id, titleSlug, ext)
 }

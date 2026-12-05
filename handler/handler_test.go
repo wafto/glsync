@@ -122,3 +122,19 @@ func parseRFC3339(timeString string) time.Time {
 	timestamp, _ := time.Parse(time.RFC3339, timeString)
 	return timestamp
 }
+
+func TestBuildFileName(t *testing.T) {
+	h := Handler{}
+	cases := map[string]string{
+		"golang":     "1two-sum.go",
+		"python3":    "1two-sum.py",
+		"pythondata": "1two-sum.py",
+		"cobol":      "1two-sum.txt", // unknown language falls back to .txt
+		"":           "1two-sum.txt",
+	}
+	for lang, want := range cases {
+		if got := h.buildFileName("1", "two-sum", lang); got != want {
+			t.Errorf("buildFileName(lang=%q) = %q, want %q", lang, got, want)
+		}
+	}
+}
