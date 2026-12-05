@@ -1,5 +1,5 @@
 run:
-	go run cmd/glsync/main.go
+	go run . $(ARGS)
 build:
 	go build .
 install:
