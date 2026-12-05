@@ -211,16 +211,17 @@ committed locally**. Killing it mid-run leaves your GitHub repo unchanged.
 
 ### Troubleshooting
 
-**`Rate limit hit, retry 1/25 after 520s`**
+**`rate limited by LeetCode (HTTP 200). Retry 1/7 in 8m40s`**
 
 You exceeded 60 requests within a 10-minute window, usually from running the
 tool multiple times in quick succession. The tool automatically waits ~9 minutes
 and retries. Leave it running; it will recover on its own without any
 intervention.
 
-**`unexpected non-JSON response (HTTP 403) ... Just a moment...`**
+**`access denied (HTTP 403) ... Just a moment...`**
 
-Cloudflare re-issued a browser challenge. Visit <https://leetcode.cn> in Chrome,
+Cloudflare re-issued a browser challenge. The tool stops right away, because
+waiting won't fix it. Visit <https://leetcode.cn> in Chrome,
 wait for the page to fully load (the spinner disappears), then copy a fresh
 `cf_clearance` cookie and re-run with the updated value.
 

@@ -31,13 +31,12 @@ var submissionDetailQueryCN string
 //go:embed leetcode-graphql/user-progress-question-list-query.json
 var userProgressQuestionListQuery string
 
-const (
-	maxRetry         = 25               // LeetCode API can fail A LOT :( It requires a ton of retries when it fails
-	backoffTime      = 1 * time.Second  // 1 second to avoid keep using LeetCode API when it fails
-	// empirically the cn rate-limit cooldown is ~510s (observed: cleared after 17x30s waits).
-	// We wait 520s once to clear it cleanly rather than retrying 17 times in 30s increments.
-	rateLimitBackoff = 520 * time.Second
-)
+// cnRequestDelay throttles submission detail fetches on leetcode.cn.
+// Measured: 10-minute sliding window, quota of 60 requests (1 req/10s).
+// Each HTTP round-trip takes ~1s, so a 9s sleep gives ~10s total cycle,
+// staying at the safe boundary without wasting extra time.
+// Total run time: ~560 * 10s = ~95 minutes for 560 questions.
+const cnRequestDelay = 9 * time.Second
 
 // Implementation of CodeClient for LeetCode
 type leetcode struct {
@@ -45,16 +44,30 @@ type leetcode struct {
 	graphqlUrl   string
 	cookieDomain string // e.g. ".leetcode.com" or ".leetcode.cn"
 	siteOrigin   string // e.g. "https://leetcode.com" or "https://leetcode.cn"
+	client       *http.Client
+	retry        retryPolicy
+	sleep        func(time.Duration) // replaced in tests so retries don't actually wait
 }
 
 func NewLeetCode(cfg config.Config, leetcodeGraphqlUrl string) leetcode {
-	cookieDomain := ".leetcode.com"
-	siteOrigin := "https://leetcode.com"
-	if strings.Contains(leetcodeGraphqlUrl, "leetcode.cn") {
-		cookieDomain = ".leetcode.cn"
-		siteOrigin = "https://leetcode.cn"
+	lc := leetcode{
+		cfg:          cfg,
+		graphqlUrl:   leetcodeGraphqlUrl,
+		cookieDomain: ".leetcode.com",
+		siteOrigin:   "https://leetcode.com",
+		client:       &http.Client{Timeout: requestTimeout},
+		sleep:        time.Sleep,
 	}
-	return leetcode{cfg, leetcodeGraphqlUrl, cookieDomain, siteOrigin}
+	if strings.Contains(leetcodeGraphqlUrl, "leetcode.cn") {
+		lc.cookieDomain = ".leetcode.cn"
+		lc.siteOrigin = "https://leetcode.cn"
+	}
+	lc.retry = defaultRetryPolicy(lc.isCN())
+	return lc
+}
+
+func (lc leetcode) isCN() bool {
+	return lc.cookieDomain == ".leetcode.cn"
 }
 
 // Fetches submissions from LeetCode
@@ -66,15 +79,18 @@ func (lc leetcode) FetchSubmissions() ([]Submission, error) {
 	questions, err := lc.fetchQuestions()
 	if err != nil {
 		log.Printf("Error fetching questions: %v\n", err)
-		return nil, errors.New("failed to fetch questions from LeetCode")
+		return nil, fmt.Errorf("failed to fetch questions from LeetCode: %w", err)
 	}
 
 	log.Printf("User has %v questions accepted on LeetCode, fetching code for each next\n", len(questions))
-	submissions := make([]Submission, 0, len(questions)) // Changed to 0 initial length
+	submissions := make([]Submission, 0, len(questions))
 
 	for _, question := range questions {
 		log.Printf("\tFetching latest submission for question: %v %v\n", question.FrontendId, question.Title)
 		submission, err := lc.fetchQuestionSubmission(question)
+		if isAuthFailure(err) {
+			return nil, err // every remaining request would be rejected the same way
+		}
 		if err != nil {
 			log.Printf("Warning: Failed to fetch submission for question %s: %v\n", question.Title, err)
 			continue // Skip this submission but continue with others
@@ -90,30 +106,20 @@ func (lc leetcode) FetchSubmissions() ([]Submission, error) {
 	return submissions, nil
 }
 
-// cnRequestDelay throttles submission detail fetches on leetcode.cn.
-// Measured: 10-minute sliding window, quota of 60 requests (1 req/10s).
-// Each HTTP round-trip takes ~1s, so a 9s sleep gives ~10s total cycle,
-// staying at the safe boundary without wasting extra time.
-// Total run time: ~560 * 10s = ~95 minutes for 560 questions.
-const cnRequestDelay = 9 * time.Second
-
-// New helper function to handle single question submission
 func (lc leetcode) fetchQuestionSubmission(question lcQuestion) (Submission, error) {
 	lcSubmission, err := lc.fetchSubmissionOverview(question.TitleSlug)
 	if err != nil {
-		log.Printf("Error fetching question submissions: %v\n", err)
-		return Submission{}, errors.New("submission overview error")
+		return Submission{}, fmt.Errorf("submission overview error: %w", err)
 	}
 
 	// Throttle requests on CN to avoid triggering the rate limiter.
-	if lc.cookieDomain == ".leetcode.cn" {
-		time.Sleep(cnRequestDelay)
+	if lc.isCN() {
+		lc.sleep(cnRequestDelay)
 	}
 
-	code, err := lc.fetchSubmissionCode(lcSubmission.Id, 0)
+	code, err := lc.fetchSubmissionCode(lcSubmission.Id)
 	if err != nil {
-		log.Printf("Error fetching submission code: %v\n", err)
-		return Submission{}, errors.New("submission code error")
+		return Submission{}, fmt.Errorf("submission code error: %w", err)
 	}
 
 	return Submission{
@@ -129,57 +135,29 @@ func (lc leetcode) fetchQuestionSubmission(question lcQuestion) (Submission, err
 // Fetches question to extract required info for Submission struct
 // Uses LC's GraphQl query that's called userProgressQuestionList
 func (lc leetcode) fetchQuestions() ([]lcQuestion, error) {
-	bodyBytes, err := lc.queryLeetcode(userProgressQuestionListQuery)
-	if err != nil {
-		log.Println(err)
-		return nil, fmt.Errorf("error fetching user questions from leetcode: %w", err)
-	}
-	body := &RequestBody[lcUserProgressQuestionListData]{}
-	err = json.Unmarshal(bodyBytes, body)
-	if err != nil {
-		log.Println(err)
-		return nil, fmt.Errorf("error parsing user questions response from leetcode: %w", err)
-	}
-	return body.Data.QuestionsList.Questions, nil
+	return withRetry(lc, "fetching solved questions", func() ([]lcQuestion, error) {
+		data, err := queryAs[lcUserProgressQuestionListData](lc, userProgressQuestionListQuery)
+		return data.QuestionsList.Questions, err
+	})
 }
 
-// Fetches id and language of submission into lcSubmissionOverview struct
+// Fetches id and language of the latest accepted submission of a question.
 // Uses LC's GraphQl query that's called submissionList
 //
 // titleSlug is a no-whitespace representation of the question title, used to query submissions for a question
-// Returns an error if it encounters one while querying and an nil lcSumbissionOverview
 func (lc leetcode) fetchSubmissionOverview(titleSlug string) (lcSumbissionOverview, error) {
-	var (
-		bodyBytes   []byte
-		err         error
-		submissions []lcSumbissionOverview
-	)
-
-	if lc.cookieDomain == ".leetcode.cn" {
-		// leetcode.cn uses "submissionList" field; leetcode.com uses "questionSubmissionList"
-		bodyBytes, err = lc.queryLeetcode(fmt.Sprintf(submissionListQueryCN, titleSlug))
-		if err != nil {
-			return lcSumbissionOverview{}, fmt.Errorf("error fetching submission overview from leetcode: %w", err)
+	submissions, err := withRetry(lc, "fetching submissions of "+titleSlug, func() ([]lcSumbissionOverview, error) {
+		if lc.isCN() {
+			// leetcode.cn uses "submissionList" field; leetcode.com uses "questionSubmissionList"
+			data, err := queryAs[lcSubmissionListDataCN](lc, fmt.Sprintf(submissionListQueryCN, titleSlug))
+			return data.LCSubmissionList.LCSubmissions, err
 		}
-		body := &RequestBody[lcSubmissionListDataCN]{}
-		if err = json.Unmarshal(bodyBytes, body); err != nil {
-			log.Println(err)
-			return lcSumbissionOverview{}, fmt.Errorf("error parsing submission overview from leetcode: %w", err)
-		}
-		submissions = body.Data.LCSubmissionList.LCSubmissions
-	} else {
-		bodyBytes, err = lc.queryLeetcode(fmt.Sprintf(submissionListQuery, titleSlug))
-		if err != nil {
-			return lcSumbissionOverview{}, fmt.Errorf("error fetching submission overview from leetcode: %w", err)
-		}
-		body := &RequestBody[lcSubmissionListData]{}
-		if err = json.Unmarshal(bodyBytes, body); err != nil {
-			log.Println(err)
-			return lcSumbissionOverview{}, fmt.Errorf("error parsing submission overview from leetcode: %w", err)
-		}
-		submissions = body.Data.LCSubmissionList.LCSubmissions
+		data, err := queryAs[lcSubmissionListData](lc, fmt.Sprintf(submissionListQuery, titleSlug))
+		return data.LCSubmissionList.LCSubmissions, err
+	})
+	if err != nil {
+		return lcSumbissionOverview{}, err
 	}
-
 	if len(submissions) == 0 {
 		return lcSumbissionOverview{}, fmt.Errorf("no submissions found for question: %s", titleSlug)
 	}
@@ -188,130 +166,105 @@ func (lc leetcode) fetchSubmissionOverview(titleSlug string) (lcSumbissionOvervi
 
 // Fetches submission's code using the leetcode's submission id.
 // On leetcode.cn uses submissionDetail (singular); on leetcode.com uses submissionDetails (plural).
-// Returns an empty string and an error if it encounters one while querying.
-func (lc leetcode) fetchSubmissionCode(id string, retry int) (string, error) {
-	if lc.cookieDomain == ".leetcode.cn" {
-		return lc.fetchSubmissionCodeCN(id, retry)
-	}
-	return lc.fetchSubmissionCodeCOM(id, retry)
+func (lc leetcode) fetchSubmissionCode(id string) (string, error) {
+	return withRetry(lc, "fetching code of submission "+id, func() (string, error) {
+		var details *lcSubmissionDetails
+		if lc.isCN() {
+			data, err := queryAs[lcSubmissionDetailDataCN](lc, fmt.Sprintf(submissionDetailQueryCN, id))
+			if err != nil {
+				return "", err
+			}
+			details = data.Detail
+		} else {
+			data, err := queryAs[lcSubmissionDetailsData](lc, fmt.Sprintf(submissionDetailsQuery, id))
+			if err != nil {
+				return "", err
+			}
+			details = data.Details
+		}
+		// LeetCode frequently returns null or empty details for valid submissions; retrying usually fixes it.
+		if details == nil {
+			return "", failure(failTransient, "LeetCode returned no details for submission %s", id)
+		}
+		if details.Code == "" {
+			return "", failure(failTransient, "LeetCode returned empty code for submission %s", id)
+		}
+		return details.Code, nil
+	})
 }
 
-func (lc leetcode) fetchSubmissionCodeCOM(id string, retry int) (string, error) {
-	bodyBytes, err := lc.queryLeetcode(fmt.Sprintf(submissionDetailsQuery, id))
+// queryAs sends query and decodes the response's "data" field into T.
+func queryAs[T any](lc leetcode, query string) (T, error) {
+	var body RequestBody[T]
+	bodyBytes, err := lc.queryLeetcode(query)
 	if err != nil {
-		if retry < maxRetry {
-			log.Printf("Network error, retry %d/%d after %v\n", retry+1, maxRetry, backoffTime)
-			time.Sleep(backoffTime)
-			return lc.fetchSubmissionCodeCOM(id, retry+1)
-		}
-		return "", fmt.Errorf("max retries reached for network error: %w", err)
+		return body.Data, err
 	}
-
-	body := &RequestBody[lcSubmissionDetailsData]{}
-	if err := json.Unmarshal(bodyBytes, body); err != nil {
-		return "", fmt.Errorf("JSON parsing error: %w", err)
+	if err := json.Unmarshal(bodyBytes, &body); err != nil {
+		return body.Data, failure(failFatal, "error parsing response from LeetCode: %w", err)
 	}
-
-	if body.Data.Details == nil {
-		if retry < maxRetry {
-			log.Printf("Null response, retry %d/%d after %v\n", retry+1, maxRetry, backoffTime)
-			time.Sleep(backoffTime)
-			return lc.fetchSubmissionCodeCOM(id, retry+1)
-		}
-		log.Printf("Warning: Max retries reached, consistently getting null response for submission %s", id)
-		return "", fmt.Errorf("max retries reached for null response%s", id)
-	}
-
-	if len(body.Data.Details.Code) == 0 {
-		if retry < maxRetry {
-			log.Printf("Empty code, retry %d/%d after %v\n", retry+1, maxRetry, backoffTime)
-			time.Sleep(backoffTime)
-			return lc.fetchSubmissionCodeCOM(id, retry+1)
-		}
-		log.Printf("Warning: Max retries reached with empty code for submission %s", id)
-		return "", fmt.Errorf("max retries reached for empty code")
-	}
-
-	return body.Data.Details.Code, nil
+	return body.Data, nil
 }
 
-func (lc leetcode) fetchSubmissionCodeCN(id string, retry int) (string, error) {
-	bodyBytes, err := lc.queryLeetcode(fmt.Sprintf(submissionDetailQueryCN, id))
-	if err != nil {
-		if retry < maxRetry {
-			log.Printf("Network error, retry %d/%d after %v\n", retry+1, maxRetry, backoffTime)
-			time.Sleep(backoffTime)
-			return lc.fetchSubmissionCodeCN(id, retry+1)
-		}
-		return "", fmt.Errorf("max retries reached for network error: %w", err)
-	}
+// leetcode.cn rate-limits with a JSON-escaped Chinese message. The raw response
+// body contains literal \uXXXX sequences, not decoded UTF-8, so we match the
+// escaped form. "超出访问限制" = 超出访问限制
+const cnRateLimitMessage = `超出访问限制`
 
-	// leetcode.cn rate-limits with a JSON-escaped Chinese message. The raw response
-	// body contains literal \uXXXX sequences, not decoded UTF-8, so we match the
-	// escaped form. "超出访问限制" = \u8d85\u51fa\u8bbf\u95ee\u9650\u5236
-	if strings.Contains(string(bodyBytes), `\u8d85\u51fa\u8bbf\u95ee\u9650\u5236`) {
-		if retry < maxRetry {
-			log.Printf("Rate limit hit, retry %d/%d after %v\n", retry+1, maxRetry, rateLimitBackoff)
-			time.Sleep(rateLimitBackoff)
-			return lc.fetchSubmissionCodeCN(id, retry+1)
-		}
-		return "", fmt.Errorf("max retries reached for CN rate limit for id=%s", id)
-	}
-
-	body := &RequestBody[lcSubmissionDetailDataCN]{}
-	if err := json.Unmarshal(bodyBytes, body); err != nil {
-		return "", fmt.Errorf("JSON parsing error: %w", err)
-	}
-
-	if body.Data.Detail == nil {
-		if retry < maxRetry {
-			log.Printf("Null response, retry %d/%d after %v\n", retry+1, maxRetry, backoffTime)
-			time.Sleep(backoffTime)
-			return lc.fetchSubmissionCodeCN(id, retry+1)
-		}
-		return "", fmt.Errorf("max retries reached for null CN submissionDetail response for id=%s", id)
-	}
-
-	if len(body.Data.Detail.Code) == 0 {
-		if retry < maxRetry {
-			log.Printf("Empty code, retry %d/%d after %v\n", retry+1, maxRetry, backoffTime)
-			time.Sleep(backoffTime)
-			return lc.fetchSubmissionCodeCN(id, retry+1)
-		}
-		return "", fmt.Errorf("max retries reached for empty CN code for submission %s", id)
-	}
-
-	return body.Data.Detail.Code, nil
-}
-
-// queryLeetcode sends the query string to leetcode's GraphQL URL.
+// queryLeetcode sends the query string to leetcode's GraphQL URL once.
 //
-// On success it returns the resulting bytes of the response body and a nil error.
-// Otherwise it will return nil and any error it faces while creating the request
-// or while communicating with LC.
+// On success it returns the response body. Failures are returned as a
+// *requestError whose kind tells withRetry whether and how long to wait.
 func (lc leetcode) queryLeetcode(query string) ([]byte, error) {
-	req, err := http.NewRequest(http.MethodPost, lc.graphqlUrl, bytes.NewBuffer([]byte(query)))
+	req, err := http.NewRequest(http.MethodPost, lc.graphqlUrl, bytes.NewBufferString(query))
 	if err != nil {
-		return nil, err
+		return nil, failure(failFatal, "building request: %w", err)
 	}
 	lc.addCookieAndHeaders(req)
-	res, err := http.DefaultClient.Do(req)
+	res, err := lc.client.Do(req)
 	if err != nil {
-		return nil, err
+		if isTimeout(err) {
+			return nil, failure(failTimeout, "request timed out: %w", err)
+		}
+		return nil, failure(failTransient, "request failed: %w", err)
 	}
 	defer res.Body.Close()
-	bodyBytes, _ := io.ReadAll(res.Body)
-	// A non-JSON response (e.g. HTML error page) would cause confusing downstream
-	// JSON parse errors; surface the HTTP status and a snippet here instead.
-	if len(bodyBytes) > 0 && bodyBytes[0] != '{' && bodyBytes[0] != '[' {
-		preview := string(bodyBytes)
-		if len(preview) > 300 {
-			preview = preview[:300] + "..."
+	bodyBytes, err := io.ReadAll(res.Body)
+	if err != nil {
+		if isTimeout(err) {
+			return nil, failure(failTimeout, "timed out reading response: %w", err)
 		}
-		return nil, fmt.Errorf("unexpected non-JSON response (HTTP %d) from %s: %s",
-			res.StatusCode, lc.graphqlUrl, preview)
+		return nil, failure(failTransient, "reading response: %w", err)
+	}
+
+	switch {
+	case res.StatusCode == http.StatusTooManyRequests || bytes.Contains(bodyBytes, []byte(cnRateLimitMessage)):
+		return nil, &requestError{
+			kind:       failRateLimited,
+			retryAfter: parseRetryAfter(res.Header.Get("Retry-After")),
+			err:        fmt.Errorf("rate limited by LeetCode (HTTP %d)", res.StatusCode),
+		}
+	case res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden:
+		return nil, failure(failAuth, "access denied (HTTP %d) by %s, your cookies are probably expired or invalid"+
+			" (on leetcode.cn, copy a fresh cf_clearance): %s", res.StatusCode, lc.graphqlUrl, preview(bodyBytes))
+	case res.StatusCode >= 500:
+		return nil, failure(failTransient, "server error (HTTP %d) from %s: %s", res.StatusCode, lc.graphqlUrl, preview(bodyBytes))
+	case res.StatusCode >= 300:
+		return nil, failure(failFatal, "unexpected HTTP %d from %s: %s", res.StatusCode, lc.graphqlUrl, preview(bodyBytes))
+	case len(bodyBytes) > 0 && bodyBytes[0] != '{' && bodyBytes[0] != '[':
+		// A non-JSON response (e.g. HTML error page) would cause confusing downstream
+		// JSON parse errors; surface the HTTP status and a snippet here instead.
+		return nil, failure(failTransient, "unexpected non-JSON response (HTTP %d) from %s: %s",
+			res.StatusCode, lc.graphqlUrl, preview(bodyBytes))
 	}
 	return bodyBytes, nil
+}
+
+func preview(body []byte) string {
+	if len(body) > 300 {
+		return string(body[:300]) + "..."
+	}
+	return string(body)
 }
 
 // browserUserAgent is a standard Chrome UA sent with every request.
