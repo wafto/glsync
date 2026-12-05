@@ -94,14 +94,20 @@ You can find the demo video in this repo at `docs/glsync-full-demo.mp4`
 
 It does the following:
 
-1. Clone the target code's Git repo.
+1. Clone the target code's Git repo and read its `.glsync.json` sync state, if any.
 2. Fetch from LeetCode your submissions using their GraphQL endpoint using the following queries:
-   1. `userProgressQuestionList` to get the questions you solved.
-   2. `submissionList` to get the latest accepted submission's ID, language and timestamp.
+   1. `userProgressQuestionList` to get the questions you solved. Questions you haven't attempted since the last
+      sync are skipped without any further requests.
+   2. `submissionList` to get the latest accepted submission's ID, language and timestamp. If that submission is
+      already synced, its code isn't fetched again.
 3. Sort the submissions oldest first, so the commits are in chronological order.
 4. For each submission, fetch its code with `submissionDetails` and commit it using the submission's timestamp,
    pushing every 50 commits.
-5. Push the remaining commits and delete the local cloned repo.
+5. Commit the updated `.glsync.json`, push the remaining commits and delete the local cloned repo.
+
+Because of `.glsync.json`, the first run fetches everything, and later runs only fetch what changed. The state
+commit is dated at your newest synced submission, so it doesn't add a contribution on the day you run the tool.
+Delete `.glsync.json` from the repo to force a full sync.
 
 ### High-Level Diagram
 
@@ -205,8 +211,12 @@ under this limit without wasting extra time.
 | 300 | ~50 minutes |
 | 560 | ~95 minutes |
 
+These times are for the first run. Later runs only fetch questions you attempted
+since the previous run, so they usually take seconds.
+
 The tool prints progress for each question. It pushes to GitHub every 50
-commits, so if you stop it mid-run, everything up to the last push is kept.
+commits, so if you stop it mid-run, everything up to the last push is kept and
+the next run picks up from there.
 
 ### Troubleshooting
 

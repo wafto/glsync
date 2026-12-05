@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -46,15 +47,19 @@ func NewGitCli(cfg config.Config) gitcli {
 	return gh
 }
 
-func (g gitcli) Commit(folderName, fileName, code, commitMessage string, timestamp time.Time) error {
-	err := g.createCodeFolderAndFile(folderName, fileName, code)
+func (g gitcli) ReadFile(path string) ([]byte, error) {
+	return os.ReadFile(path)
+}
+
+func (g gitcli) Commit(path, content, commitMessage string, timestamp time.Time) error {
+	err := g.writeFile(path, content)
 	if err != nil {
-		return fmt.Errorf("encountered the following error while creating the code folder and file:\n%v", err)
+		return fmt.Errorf("encountered the following error while creating the file %s:\n%v", path, err)
 	}
-	out, err := exec.Command("git", "add", ".").CombinedOutput()
+	out, err := exec.Command("git", "add", "--", path).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf(`encountered an error while executing the command 'git add .' in folder %s.
-			The error: %s with command output: %s`, g.repoFolderName, err, string(out))
+		return fmt.Errorf(`encountered an error while executing the command 'git add -- %s' in folder %s.
+			The error: %s with command output: %s`, path, g.repoFolderName, err, string(out))
 	}
 	gitDate := g.toGitDate(timestamp)
 	cmd := exec.Command("git", "commit", "--date", gitDate, "-m", commitMessage)
@@ -92,17 +97,12 @@ func (g gitcli) Cleanup() error {
 	return nil
 }
 
-func (g gitcli) createCodeFolderAndFile(folderName string, fileName string, code string) error {
-	filePath := folderName + "/" + fileName
-	err := os.Mkdir(folderName, os.ModePerm)
-	if err != nil && !os.IsExist(err) { // Ignore if file exists to update the file content
+func (g gitcli) writeFile(path, content string) error {
+	// Ignore existing folders and files, to update the file content
+	if err := os.MkdirAll(filepath.Dir(path), os.ModePerm); err != nil {
 		return err
 	}
-	err = os.WriteFile(filePath, []byte(code), os.ModePerm)
-	if err != nil {
-		return errors.New("file exists")
-	}
-	return nil
+	return os.WriteFile(path, []byte(content), 0o644)
 }
 
 func (g gitcli) toGitDate(timestamp time.Time) string {

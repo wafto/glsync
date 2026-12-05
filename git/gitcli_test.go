@@ -63,7 +63,7 @@ func TestCommit(t *testing.T) {
 	defer os.RemoveAll("new-code-folder")
 
 	// When
-	err := g.Commit(codeFolderName, fileName, code, commitMessage, timestamp)
+	err := g.Commit(codeFolderName+"/"+fileName, code, commitMessage, timestamp)
 
 	// Then
 	// Verify that the folder and file of the code exists
@@ -91,7 +91,7 @@ func TestCommitShouldFailWhenFolderCreationFails(t *testing.T) {
 	invalidFolderName, fileName, code, commitMessage, timestamp := "alreadyexists", "stub.go", "package main\n", "commit message", time.Now()
 
 	// When
-	err := g.Commit(invalidFolderName, fileName, code, commitMessage, timestamp)
+	err := g.Commit(invalidFolderName+"/"+fileName, code, commitMessage, timestamp)
 
 	// Then
 	require.Error(t, err)
@@ -110,7 +110,7 @@ func TestCommitShouldFailWhenGitAddFails(t *testing.T) {
 	folderName, fileName, code, commitMessage, timestamp := "new-code-folder", "stub.go", "package main\n", "commit message", time.Now()
 
 	// When
-	err := g.Commit(folderName, fileName, code, commitMessage, timestamp)
+	err := g.Commit(folderName+"/"+fileName, code, commitMessage, timestamp)
 
 	// Then
 	require.Error(t, err)
@@ -126,10 +126,23 @@ func TestCommitShouldFailWhenGitCommitFails(t *testing.T) {
 	defer os.RemoveAll("new-code-folder")
 
 	// When
-	err := g.Commit(codeFolderName, fileName, code, emptyCommitMessage, timestamp)
+	err := g.Commit(codeFolderName+"/"+fileName, code, emptyCommitMessage, timestamp)
 
 	// Then
 	assert.Error(t, err)
+}
+
+func TestCommitAtRepoRootAndReadFile(t *testing.T) {
+	defer os.Remove(".state.json")
+
+	err := g.Commit(".state.json", "{}\n", "state", time.Now())
+
+	require.NoError(t, err)
+	content, err := g.ReadFile(".state.json")
+	require.NoError(t, err)
+	assert.Equal(t, "{}\n", string(content))
+	_, err = g.ReadFile("missing.json")
+	assert.ErrorIs(t, err, os.ErrNotExist)
 }
 
 func getCommitTimeAndMessage(t *testing.T) (time.Time, string) {

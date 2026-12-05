@@ -55,17 +55,17 @@ func (mr *MockGitClientMockRecorder) Cleanup() *gomock.Call {
 }
 
 // Commit mocks base method.
-func (m *MockGitClient) Commit(folderName, fileName, code, commitMessage string, timestamp time.Time) error {
+func (m *MockGitClient) Commit(path, content, commitMessage string, timestamp time.Time) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Commit", folderName, fileName, code, commitMessage, timestamp)
+	ret := m.ctrl.Call(m, "Commit", path, content, commitMessage, timestamp)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // Commit indicates an expected call of Commit.
-func (mr *MockGitClientMockRecorder) Commit(folderName, fileName, code, commitMessage, timestamp any) *gomock.Call {
+func (mr *MockGitClientMockRecorder) Commit(path, content, commitMessage, timestamp any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Commit", reflect.TypeOf((*MockGitClient)(nil).Commit), folderName, fileName, code, commitMessage, timestamp)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Commit", reflect.TypeOf((*MockGitClient)(nil).Commit), path, content, commitMessage, timestamp)
 }
 
 // Push mocks base method.
@@ -80,4 +80,19 @@ func (m *MockGitClient) Push() error {
 func (mr *MockGitClientMockRecorder) Push() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Push", reflect.TypeOf((*MockGitClient)(nil).Push))
+}
+
+// ReadFile mocks base method.
+func (m *MockGitClient) ReadFile(path string) ([]byte, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ReadFile", path)
+	ret0, _ := ret[0].([]byte)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ReadFile indicates an expected call of ReadFile.
+func (mr *MockGitClientMockRecorder) ReadFile(path any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReadFile", reflect.TypeOf((*MockGitClient)(nil).ReadFile), path)
 }

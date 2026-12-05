@@ -12,6 +12,10 @@ import (
 	"time"
 
 	"github.com/ahmed-e-abdulaziz/glsync/cmd"
+	"github.com/ahmed-e-abdulaziz/glsync/code"
+	"github.com/ahmed-e-abdulaziz/glsync/config"
+	"github.com/ahmed-e-abdulaziz/glsync/git"
+	"github.com/ahmed-e-abdulaziz/glsync/handler"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -43,9 +47,31 @@ func TestLeetCodeGitIntegration(t *testing.T) {
 
 	// Assert the Git push worked successfully
 	expectedTimestamp, _ := time.Parse("2006-01-02 15:04:05 -0700", "2024-12-28 17:25:31 +0000")
-	actualTimestamp, message := getCommitTimeAndMessage(t, mockGitRepoUrl)
+	actualTimestamp, message := getCommitTimeAndMessage(t, mockGitRepoUrl, "HEAD~1")
 	assert.Equal(t, expectedTimestamp, actualTimestamp)
 	assert.Equal(t, "Code challenge submission for question: 128 Longest Consecutive Sequence", message)
+
+	// Assert the sync state was committed last, dated at the submission rather than today
+	stateTimestamp, stateMessage := getCommitTimeAndMessage(t, mockGitRepoUrl, "HEAD")
+	assert.Equal(t, expectedTimestamp, stateTimestamp)
+	assert.Equal(t, "Update glsync sync state", stateMessage)
+	state, err := exec.Command("git", "-C", mockGitRepoUrl, "show", "HEAD:.glsync.json").CombinedOutput()
+	require.NoError(t, err, string(state))
+	assert.Contains(t, string(state), `"longest-consecutive-sequence"`)
+	assert.Contains(t, string(state), `"submissionId": "1490835403"`)
+
+	// When run again with nothing new on LeetCode
+	userProgressQuestionListCalled, submissionListCalled, submissionDetailsCalled = false, false, false
+	cfg := config.Config{LcCookie: "COOKIE", RepoUrl: mockGitRepoUrl}
+	handler.NewHandler(code.NewLeetCode(cfg, mockLeetCodeUrl), git.NewGitCli(cfg)).Execute()
+
+	// Then the cached state skips every submission request, and nothing is committed
+	assert.True(t, userProgressQuestionListCalled)
+	assert.False(t, submissionListCalled)
+	assert.False(t, submissionDetailsCalled)
+	commitCount, err := exec.Command("git", "-C", mockGitRepoUrl, "rev-list", "--count", "HEAD").CombinedOutput()
+	require.NoError(t, err)
+	assert.Equal(t, "2", strings.TrimSpace(string(commitCount)))
 }
 
 func initMockLeetCode(t *testing.T) string {
@@ -87,9 +113,9 @@ func initStubRepo(t *testing.T) string {
 	return repoPath
 }
 
-func getCommitTimeAndMessage(t *testing.T, repoPath string) (time.Time, string) {
+func getCommitTimeAndMessage(t *testing.T, repoPath, rev string) (time.Time, string) {
 	// git log --pretty=format:'%ad|%s'" --date=iso
-	logOutputBytes, err := exec.Command("git", "-C", repoPath, "log", "--pretty=format:'%ad|%s'", "--date=iso").CombinedOutput()
+	logOutputBytes, err := exec.Command("git", "-C", repoPath, "log", "-1", "--pretty=format:'%ad|%s'", "--date=iso", rev).CombinedOutput()
 	if err != nil {
 		t.Fatal("Failed to do git log command ", logOutputBytes, err)
 	}

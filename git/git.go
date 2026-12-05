@@ -5,7 +5,11 @@ package git
 import "time"
 
 type GitClient interface {
-	Commit(folderName, fileName, code, commitMessage string, timestamp time.Time) error
+	// ReadFile reads a file from the cloned repo; path is relative to its root.
+	ReadFile(path string) ([]byte, error)
+	// Commit writes content to path (relative to the repo root, creating parent
+	// folders) and commits it with the given message and timestamp.
+	Commit(path, content, commitMessage string, timestamp time.Time) error
 	Push() error
 	// Cleanup removes the local clone. Call it once, after the last Push.
 	Cleanup() error
